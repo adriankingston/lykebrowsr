@@ -1,0 +1,101 @@
+# Is the liked-music refresh still alive?
+#
+# update.sh runs on Adrian's Mac every two hours and commits a heartbeat on
+# every successful run. That heartbeat is the only evidence of life that leaves
+# the machine — so this job reads its age from the repo and fails when it goes
+# stale. GitHub emails the repository owner when a scheduled workflow fails,
+# which is the point: it reaches him when he is nowhere near the Mac.
+#
+# Why not email from the Mac itself? Because the failure that matters is the
+# Mac being off, asleep, or left behind — and a script there cannot report on a
+# machine that isn't running. (It also kept a Gmail app password off the disk
+# and his address out of this public repo.)
+#
+# This was written after the refresh died quietly on 2026-09-16 and stayed dead
+# until 2026-12-01: 600 consecutive failed runs, each one raising a macOS
+# notification into an empty room.
+#
+# Caveat worth knowing: GitHub disables scheduled workflows on a public repo
+# after 60 days with no repository activity. Since the thing it watches is also
+# what normally creates that activity, a very long outage will eventually
+# silence this too — it would have alerted for about the first eight weeks of
+# the outage above, instead of none of it.
+
+name: stale data check
+
+on:
+  schedule:
+    - cron: '0 21 * * *' # 21:00 UTC — mid-morning in New Zealand
+  workflow_dispatch: # so it can be run by hand from the Actions tab
+    inputs:
+      stale_days:
+        description: 'Days of silence before it alerts. Set 0 to force a test alert and check the email actually arrives.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check how long since the last successful refresh
+        env:
+          # Empty on a scheduled run; set only by a manual run. The default
+          # lives in the script, because neither a GitHub expression's `||` nor
+          # JavaScript's treats "0" as a value worth keeping, and 0 is exactly
+          # what you pass to test the alarm.
+          STALE_DAYS: ${{ github.event.inputs.stale_days }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const raw = process.env.STALE_DAYS;
+            // 4 days: a weekend away with the Mac off should not alert.
+            const limit = raw === undefined || raw === "" ? 4 : Number(raw);
+            if (!Number.isFinite(limit)) {
+              console.error(`stale_days must be a number, got "${raw}".`);
+              process.exit(1);
+            }
+
+            // Judge by the last successful RUN, not the last change: the
+            // extractor deliberately leaves the data file alone on a quiet
+            // day, so "nothing new liked" and "nothing working" look the same
+            // in liked-music.json. Take whichever signal is newer, exactly as
+            // the site banner does (public/app.js).
+            const read = (f, pick) => {
+              try { return pick(JSON.parse(fs.readFileSync(f, "utf8"))); }
+              catch { return null; }
+            };
+            const beat = read("data/refresh-heartbeat.json", (j) => j.lastRun && Date.parse(j.lastRun + "T12:00:00Z"));
+            const data = read("data/liked-music.json", (j) => j.extracted && Date.parse(j.extracted));
+
+            if (!beat && !data) {
+              console.error("No heartbeat and no extract date — cannot tell if the refresh is alive.");
+              process.exit(1);
+            }
+
+            const last = Math.max(beat || 0, data || 0);
+            // The heartbeat is a date, read as noon UTC, so before midday it
+            // sits slightly in the future and the raw difference goes negative.
+            const days = Math.max(0, Math.floor((Date.now() - last) / 86400000));
+            const when = new Date(last).toISOString().slice(0, 10);
+
+            if (days < limit) {
+              console.log(`OK — last successful refresh ${when} (${days} day(s) ago).`);
+              process.exit(0);
+            }
+
+            console.error(`The lykebrowsr refresh has not succeeded since ${when} — ${days} days ago.`);
+            console.error("");
+            console.error("On the Mac, run:  cd ~/Claude\\ projects/lykebrowsr && npm run check");
+            console.error("That names the cause. The usual ones:");
+            console.error("  - Chrome signed out of YouTube Music, or not opened in over 3 hours");
+            console.error("  - git broken on the machine (an Xcode update un-accepts the licence:");
+            console.error("    sudo xcodebuild -license accept)");
+            console.error("  - the Mac simply switched off, in which case nothing is wrong and");
+            console.error("    your likes are queued safely on your account");
+            process.exit(1);
+          '
