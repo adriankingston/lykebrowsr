@@ -77,10 +77,32 @@ async function cookieWorks() {
 }
 
 function gitState() {
+  // Does git run at all? Check this separately: an unaccepted Xcode licence
+  // breaks every git call, and lumping it in with the remote check below
+  // reported it as a Keychain problem and sent you after the wrong thing.
   try {
-    const branch = execSync('git rev-parse --abbrev-ref HEAD', { cwd: __dirname }).toString().trim();
-    if (branch === 'main') console.log(ok('repo is on main'));
-    else fail(`repo is on '${branch}' — update.sh will refuse to publish`);
+    execSync('git --version', { cwd: __dirname, stdio: 'ignore' });
+  } catch (e) {
+    let why = '';
+    try { execSync('git --version', { cwd: __dirname }); } catch (e2) {
+      why = String(e2.stderr || e2.stdout || e2.message).trim().split('\n')[0];
+    }
+    fail(`git will not run${why ? ` — ${why}` : ''}`);
+    if (/[Xx]code|licen[cs]e/.test(why)) console.log('      fix: sudo xcodebuild -license accept');
+    return; // every check below needs git
+  }
+
+  let branch;
+  try {
+    branch = execSync('git rev-parse --abbrev-ref HEAD', { cwd: __dirname }).toString().trim();
+  } catch {
+    fail('git cannot read HEAD — is this still a working repo?');
+    return;
+  }
+  if (branch === 'main') console.log(ok('repo is on main'));
+  else fail(`repo is on '${branch}' — update.sh will refuse to publish`);
+
+  try {
     execSync('git ls-remote --exit-code origin main', { cwd: __dirname, stdio: 'ignore' });
     console.log(ok('GitHub remote reachable (push credential works)'));
   } catch {

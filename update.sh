@@ -58,10 +58,23 @@ fi
 echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 
+# Does git run at all? An unaccepted Xcode licence is enough to kill it, and
+# then `git rev-parse` prints nothing — which the branch check below reported
+# as "branch ''". 600 runs failed that way between September and December 2026
+# and every one of them blamed the branch. Name the real cause instead.
+if ! git --version >/dev/null 2>&1; then
+  say "git will not run here:"
+  git --version >> "$LOG" 2>&1
+  fail "git is broken on this machine — see update.log (try: sudo xcodebuild -license accept)"
+fi
+
 # The job commits wherever HEAD happens to be but always pushes main. If the
 # repo is left on a feature branch, the commit lands there, `git push main`
 # reports "everything up-to-date" and the refresh silently never goes live.
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+if [ -z "$BRANCH" ]; then
+  fail "git could not read the current branch — is this still a working repo?"
+fi
 if [ "$BRANCH" != "main" ]; then
   fail "repo is on branch '$BRANCH', not main — refresh not published"
 fi
